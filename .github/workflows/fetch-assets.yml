@@ -1,0 +1,80 @@
+name: Fetch Assets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    name: Fetch product imagery and fonts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch assets
+        run: |
+          mkdir -p assets
+          python3 - <<'PY'
+          import re, urllib.request, os
+          UA = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36'}
+          def get(u, timeout=60):
+              return urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=timeout).read()
+
+          fonts = {
+              'Inter.ttf': 'https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf',
+          }
+          for name, u in fonts.items():
+              try:
+                  d = get(u)
+                  open(os.path.join('assets', name), 'wb').write(d)
+                  print('font ok', name, len(d))
+              except Exception as e:
+                  print('font fail', name, e)
+
+          pages = [
+              'https://www.apple.com/iphone-18-pro/',
+              'https://www.apple.com/newsroom/2026/09/apple-debuts-iphone-18-pro-and-iphone-18-pro-max/',
+              'https://www.apple.com/iphone-18-pro/specs/',
+          ]
+          urls = set()
+          for p in pages:
+              try:
+                  h = get(p, 45).decode('utf-8', 'ignore')
+              except Exception as e:
+                  print('page fail', p, e); continue
+              print('page ok', p, len(h))
+              for m in re.findall(r"""https://[^"'()\s<>]+\.(?:png|webp|avif|jpg|jpeg)""", h):
+                  ml = m.lower()
+                  if 'iphone' in ml:
+                      urls.add(m.split('#')[0])
+          print('found', len(urls))
+          i = 0
+          for u in sorted(urls):
+              ext = u.rsplit('.', 1)[-1].split('?')[0].lower()
+              if ext not in ('png', 'webp', 'avif', 'jpg', 'jpeg'):
+                  continue
+              i += 1
+              if i > 60:
+                  break
+              name = 'assets/shot_%02d.%s' % (i, ext)
+              try:
+                  d = get(u)
+                  if len(d) < 3000:
+                      print('skip small', len(d), u[:100]); continue
+                  open(name, 'wb').write(d)
+                  print('ok', name, len(d), u[:120])
+              except Exception as e:
+                  print('fail', u[:90], e)
+          PY
+          ls -la assets | head -70
+
+      - name: Upload assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: assets/
+          if-no-files-found: warn
