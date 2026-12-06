@@ -1,0 +1,43 @@
+name: Video Bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'Label for this run'
+        required: false
+        default: 'bench'
+      seconds:
+        description: 'Length of test clip in seconds'
+        required: false
+        default: '10'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core >/dev/null
+          python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
+          echo "ffmpeg: $(ffmpeg -version | head -1)"
+          python3 -c "import PIL; print('pillow', PIL.__version__)"
+
+      - name: Benchmark
+        run: python3 scripts/video_bench.py "${{ inputs.seconds }}" "${{ inputs.label }}"
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-bench
+          path: output/
+          if-no-files-found: error
