@@ -1,0 +1,36 @@
+name: Vela Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'Label for this run'
+        required: false
+        default: 'test'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Run job
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run worker script
+        run: python scripts/worker.py "${{ github.event.inputs.label || 'test' }}"
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-result
+          path: output/
+          if-no-files-found: error
