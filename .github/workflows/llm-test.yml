@@ -1,0 +1,52 @@
+name: LLM Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'Label for this run'
+        required: false
+        default: 'llm-test'
+      models:
+        description: 'Comma separated model sizes to test (1.5b,7b)'
+        required: false
+        default: '1.5b,7b'
+      prompt:
+        description: 'Prompt to give the model'
+        required: false
+        default: 'Write three short lines of motion graphics direction for a luxury product launch.'
+
+permissions:
+  contents: read
+
+jobs:
+  llm:
+    name: Run local LLM on CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      LABEL: ${{ inputs.label }}
+      MODELS: ${{ inputs.models }}
+      PROMPT: ${{ inputs.prompt }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: python -m pip install --upgrade pip requests
+
+      - name: Run LLM benchmark
+        run: python scripts/llm_test.py
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-result
+          path: output/
+          if-no-files-found: warn
