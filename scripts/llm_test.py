@@ -2,9 +2,9 @@
 """Run a local LLM (llama.cpp, GGUF, CPU-only) on a GitHub-hosted runner and measure speed."""
 import json
 import os
+import re
 import shutil
 import subprocess
-import sys
 import time
 from datetime import datetime, timezone
 
@@ -14,22 +14,27 @@ PROMPT = os.environ.get(
     "PROMPT",
     "Write three short lines of motion graphics direction for a luxury product launch.",
 )
+N_PREDICT = int(os.environ.get("N_PREDICT", "128"))
 OUT = "output"
 os.makedirs(OUT, exist_ok=True)
 
-# HuggingFace GGUF repo ids (quantized, CPU friendly)
+# HuggingFace GGUF repo ids (quantized, CPU friendly). bartowski repos are used for the
+# larger sizes because the official Qwen GGUF repos use different capitalisation.
 CATALOG = {
     "1.5b": ("Qwen/Qwen2.5-1.5B-Instruct-GGUF", "qwen2.5-1.5b-instruct-q4_k_m.gguf"),
     "3b": ("Qwen/Qwen2.5-3B-Instruct-GGUF", "qwen2.5-3b-instruct-q4_k_m.gguf"),
-    "7b": ("Qwen/Qwen2.5-7B-Instruct-GGUF", "qwen2.5-7b-instruct-q4_k_m.gguf"),
-    "14b": ("Qwen/Qwen2.5-14B-Instruct-GGUF", "qwen2.5-14b-instruct-q4_k_m.gguf"),
+    "7b": ("bartowski/Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf"),
+    "14b": ("bartowski/Qwen2.5-14B-Instruct-GGUF", "Qwen2.5-14B-Instruct-Q4_K_M.gguf"),
+    "14b-q5": ("bartowski/Qwen2.5-14B-Instruct-GGUF", "Qwen2.5-14B-Instruct-Q5_K_M.gguf"),
 }
 
 REPORT = {
     "label": LABEL,
     "started_at": datetime.now(timezone.utc).isoformat(),
     "cpu_count": os.cpu_count(),
+    "ram_gb": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1),
     "prompt": PROMPT,
+    "n_predict": N_PREDICT,
     "results": [],
 }
 
@@ -78,17 +83,42 @@ def build_llama_cpp():
     return os.path.abspath("llama.cpp/build/bin/llama-cli")
 
 
-def run_model(binary, model_path, n_predict=160, n_threads=None):
+def run_model(binary, model_path, n_predict=N_PREDICT, n_threads=None):
     threads = n_threads or max(1, (os.cpu_count() or 4))
     cmd = [binary, "-m", model_path, "-p", PROMPT, "-n", str(n_predict),
            "-t", str(threads), "-c", "1024", "--no-display-prompt"]
     t0 = time.time()
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
     elapsed = time.time() - t0
-    out = (r.stdout or "").strip()
-    if not out:
-        out = (r.stderr or "")[-600:]
-    return out, elapsed
+    blob = (r.stdout or "") + "\n" + (r.stderr or "")
+    # llama.cpp prints its own timings; use them as the ground truth.
+    ev = re.search(r"eval time =\s*([\d.]+) ms /\s*(\d+) tokens", blob)
+    sp = re.search(r"([\d.]+) tokens per second", blob)
+    load = re.search(r"load time =\s*([\d.]+) ms", blob)
+    body = blob
+    for marker in ("available commands:",):
+        idx = body.find(marker)
+        if idx != -1:
+            body = body[:idx]
+    body = body.replace("\r", "\n")
+    lines = [ln.strip() for ln in body.split("\n") if ln.strip()]
+    # keep only the generated answer (drop banner + echoed prompt)
+    answer = []
+    for ln in lines:
+        if ln.startswith(PROMPT.strip()[:40]):
+            continue
+        if "▄" in ln or "█" in ln or ln.startswith("Loading model"):
+            continue
+        answer.append(ln)
+    text = "\n".join(answer).strip()
+    if not text:
+        text = blob[-800:]
+    stats = {
+        "tokens": int(ev.group(2)) if ev else None,
+        "llama_tps": float(sp.group(1)) if sp else None,
+        "load_sec": round(float(load.group(1)) / 1000, 2) if load else None,
+    }
+    return text, elapsed, stats
 
 
 try:
@@ -107,10 +137,12 @@ try:
             entry["model"] = fname
             entry["model_mb"] = round(msize / 1e6, 1)
             entry["download_sec"] = round(time.time() - t0, 1)
-            text, elapsed = run_model(binary, model_path)
+            text, elapsed, stats = run_model(binary, model_path)
             entry["run_sec"] = round(elapsed, 1)
-            entry["tokens_per_sec"] = round(160 / elapsed, 2) if elapsed > 0 else None
-            entry["output"] = text[:1200]
+            entry.update(stats)
+            if stats["tokens"]:
+                entry["tokens_per_sec"] = round(stats["tokens"] / elapsed, 2)
+            entry["output"] = text[:1500]
             print(f"[{size}] done in {elapsed:.1f}s", flush=True)
         except Exception as e:
             entry["error"] = str(e)[:500]
