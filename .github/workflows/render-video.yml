@@ -1,0 +1,91 @@
+name: Render Motion Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: 'Label for this run'
+        required: false
+        default: 'motion'
+      scene:
+        description: 'Scene HTML file inside the repo'
+        required: false
+        default: 'scenes/scene.html'
+      fps:
+        description: 'Frames per second'
+        required: false
+        default: '30'
+      seconds:
+        description: 'Length in seconds'
+        required: false
+        default: '12'
+      width:
+        description: 'Width in px'
+        required: false
+        default: '1080'
+      height:
+        description: 'Height in px'
+        required: false
+        default: '1920'
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render motion graphics with headless Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LABEL: ${{ inputs.label }}
+      SCENE: ${{ inputs.scene }}
+      FPS: ${{ inputs.fps }}
+      SECONDS: ${{ inputs.seconds }}
+      WIDTH: ${{ inputs.width }}
+      HEIGHT: ${{ inputs.height }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Playwright
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm install playwright@1.49.1
+          npx playwright install --with-deps chromium
+
+      - name: Render frames
+        run: node scripts/render_motion.mjs
+
+      - name: Encode MP4
+        run: |
+          mkdir -p out
+          ffmpeg -y -framerate "$FPS" -i frames/f%05d.png \
+            -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p \
+            -movflags +faststart "out/$LABEL.mp4"
+          echo "--- probe ---"
+          ffprobe -v error -show_entries format=duration,size,bit_rate \
+            -show_entries stream=width,height,nb_frames,r_frame_rate \
+            -of json "out/$LABEL.mp4" > "out/$LABEL.probe.json"
+          cat "out/$LABEL.probe.json"
+
+      - name: Contact sheet
+        run: |
+          ffprobe -v error -count_frames -select_streams v:0 \
+            -show_entries stream=nb_read_frames -of csv=p=0 "out/$LABEL.mp4" > /tmp/nf
+          N=$(cat /tmp/nf); N=${N:-0}; STEP=$(( N / 20 )); [ "$STEP" -lt 1 ] && STEP=1
+          ffmpeg -y -i "out/$LABEL.mp4" \
+            -vf "select='not(mod(n\,$STEP))',scale=320:-1,tile=4x5" \
+            -frames:v 1 "out/$LABEL.sheet.png" || true
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: motion-${{ inputs.label }}
+          path: out/
+          if-no-files-found: warn
